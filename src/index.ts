@@ -9,19 +9,37 @@ app.use(express.json());
 
 app.use("/health", healthRouter);
 
-app.post("/mcp", apiKeyAuth, (req, _res, next) => {
-  // MCP StreamableHTTP requires both Accept types — inject if missing
-  const accept = req.headers.accept ?? "";
-  if (!accept.includes("text/event-stream")) {
-    req.headers.accept = "application/json, text/event-stream";
-  }
-  next();
-}, async (req, res) => {
+// Session store — maps session ID to active transport
+const sessions = new Map<string, StreamableHTTPServerTransport>();
+
+app.post("/mcp", apiKeyAuth, async (req, res) => {
   try {
+    const sessionId = req.headers["mcp-session-id"] as string | undefined;
+
+    // Reuse existing session transport if available
+    if (sessionId && sessions.has(sessionId)) {
+      const transport = sessions.get(sessionId)!;
+      await transport.handleRequest(req, res, req.body);
+      return;
+    }
+
+    // New session — only valid for initialize requests
+    const isInit = req.body?.method === "initialize";
+    if (sessionId && !isInit) {
+      res.status(400).json({ error: "Session not found" });
+      return;
+    }
+
     const server = createGpuPricingServer();
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
+      onsessioninitialized: (id) => {
+        sessions.set(id, transport);
+        // Clean up session after 30 minutes of no activity
+        setTimeout(() => sessions.delete(id), 30 * 60 * 1000);
+      },
     });
+
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (err) {
