@@ -9,7 +9,14 @@ app.use(express.json());
 
 app.use("/health", healthRouter);
 
-app.post("/mcp", apiKeyAuth, async (req, res) => {
+app.post("/mcp", apiKeyAuth, (req, _res, next) => {
+  // MCP StreamableHTTP requires both Accept types — inject if missing
+  const accept = req.headers.accept ?? "";
+  if (!accept.includes("text/event-stream")) {
+    req.headers.accept = "application/json, text/event-stream";
+  }
+  next();
+}, async (req, res) => {
   try {
     const server = createGpuPricingServer();
     const transport = new StreamableHTTPServerTransport({
